@@ -26,6 +26,7 @@ A language whose REPL is another language's has a **seam** next to that REPL's e
 | `embody.scala` | Scala 3 (Scala's REPL, `dotty.tools.repl.Main`) | Implemented; checked with Scala 3.3.6 on JDK 21 and 27 |
 | `embody.cs` | C#, through F# Interactive: a seam for `embody.fsx` | Implemented; used by Xipe Totec's C# adapter; checked with the .NET 8 SDK 8.0.419 |
 | `embody.java` | Java, through Scala's REPL: a seam for `embody.scala` | Implemented; used by Xipe Totec's Java adapter; checked with OpenJDK 21.0.10 and Scala 3.3.6 |
+| `embody.c.fsx`, `embody.c.hooks.c` | C, a shared library's functions through F# Interactive: a seam for `embody.fsx`, and the hooks built into the library | Implemented; used by Xipe Totec's C adapter; checked with the .NET 8 SDK 8.0.419 and clang 21.1.8 |
 
 Each file can be loaded on its own. This repository does not provide build configuration (flake, dune, cabal, and so on); the caller decides how to load the module.
 
@@ -295,6 +296,46 @@ Embody.registerType typeof<EmbodyCs.Seam>;;
 - Failures in C#'s terms, for a type of a C# assembly (F#'s diagnosis for anything else): not public; no such method; a property, not a method; an instance method (`only public static methods are called`, with its signature); `private`, `internal` or `protected`; how many arguments the public static overloads take (`out` parameters left out, optional ones may be, `params` any), with their C# signatures (`static string Over(int x); static string Over(string s)`); else the arguments do not fit those signatures (fsi's message is in the REPL output)
 
 **Out of scope:** C# text as an argument (the arguments are F#); a generic method whose type parameter appears in no parameter is called by F# as `obj` (the caller must not send it: Xipe Totec refuses such a row); `out` and `ref` parameters are F#'s (an `out` comes back in a tuple); records with type arguments, and positional records with extra properties set outside the constructor, are not written as calls.
+
+---
+
+## C through F# Interactive (`embody.c.fsx`)
+
+A C function of a shared library is called from F# Interactive with `embody.fsx`; `embody.c.fsx` is the **seam**: the call made from
+the function's C type, inside `embody.fsx`'s own call (its time limit, display, repr and compare are F#'s, of the F# value the C value
+becomes). The library is built beforehand (clang), with `embody.c.hooks.c` as one more source file; the seam uses only the framework and
+was checked with the .NET 8 SDK 8.0.419 and clang 21.1.8 (`-fsanitize=address,undefined -shared-libasan -fprofile-instr-generate
+-fcoverage-mapping`), the ASan runtime preloaded (`LD_PRELOAD=$(clang -print-file-name=libclang_rt.asan-x86_64.so)`, from the same
+clang).
+
+**Starting** (after `embody.fsx`): `#load "<embody>/embody.c.fsx";;` then `EmbodyC.setup "<work dir>";;` (where each row's report and
+coverage files go). `EmbodyC.protocol` (today `1`) is the version of what follows; a caller checks it before starting.
+
+**Evaluating one entry**: `embody.fsx`'s three submissions, the call being
+
+```fsharp
+EmbodyC.call<int64> "<id>" "<lib.so>" "int64_t (int64_t, int64_t)" "add" [| box 1L; box 2L |]
+```
+
+- The signature is clang's spelling of the function's type. Taken by value: the integer types (`int8_t` … `uint64_t`, `char` (signed),
+  `short`, `int`, `long` and `long long` (64 bits: Linux, LP64), `size_t` …), `float`, `double`, `bool`/`_Bool` (one byte, as C's;
+  .NET's default would be the four-byte `BOOL`); `void` as the return. `'T` is the F# type of the return (`unit` for `void`), checked
+  against the signature; the arguments are converted to the parameters' types
+- The call is an unmanaged cdecl `calli` built from the signature: no delegate types, no marshalling
+- **Each row loads the library afresh** (`NativeLibrary.Load` … `Free`). UBSan reports a place once a process, and the mark is in the
+  library's data: reloaded, a row hitting a place an earlier row hit is reported too (checked: the same shift in two rows, both
+  reported). C's global variables start over each row, and **the library's constructors run each row**
+- Around the call, the hooks when the library has them (each is looked up, and does nothing without what it serves):
+  `xt_report_path` sends sanitizer reports to `<work dir>/<id>.sanitizer.<pid>`; a report that let the call go on (UBSan) makes the row
+  an error, `crash` with its first line and the file. `xt_profile_reset` / `xt_profile_write` write the row's LLVM coverage to
+  `<work dir>/<id>.profraw` (the runtime's own write at exit and at unload is sent to `/dev/null`). `xt_detach` before the unload
+- A sanitizer that ends the process (ASan) ends the REPL with the `exitcode` the caller set; its report is in the row's file and, by a
+  death callback, on standard error, where the REPL's reader sees it. `exitcode` is one number for every sanitizer of the runtime
+  (`ASAN_OPTIONS` and `UBSAN_OPTIONS` both set it; the last one read wins): the kind is in the report
+
+**Out of scope:** pointers, arrays, structs, strings, callbacks (by value only); a call that does not return (C code cannot be stopped
+from .NET: the time limit is not met, and the REPL is ended by its caller as a hang); C++ names (an `extern "C"` function is called by its
+name); other platforms than Linux x86-64.
 
 ---
 

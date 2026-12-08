@@ -24,6 +24,7 @@ What it looks like: [Xipe Totec's README](https://github.com/Crux-xurC/xipe_tote
 | `embody.fsx` | F# (F# Interactive, `dotnet fsi`) |
 | `embody.scala` | Scala 3 (Scala's REPL) |
 | `embody.cs` | C#, through F# Interactive: a seam for `embody.fsx` |
+| `embody.c.fsx`, `embody.c.hooks.c` | C, a shared library's functions through F# Interactive: a seam for `embody.fsx`, and the hooks built into the library |
 | `embody.java` | Java, through Scala's REPL: a seam for `embody.scala` |
 
 Each file is loaded on its own; there is no build configuration. Xipe Totec finds this repository next to its own (`../embody/`, or
