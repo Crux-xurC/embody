@@ -305,11 +305,11 @@ A C function of a shared library is called from F# Interactive with `embody.fsx`
 the function's C type, inside `embody.fsx`'s own call (its time limit, display, repr and compare are F#'s, of the F# value the C value
 becomes). The library is built beforehand (clang), with `embody.c.hooks.c` as one more source file; the seam uses only the framework and
 was checked with the .NET 8 SDK 8.0.419 and clang 21.1.8 (`-fsanitize=address,undefined -shared-libasan -fprofile-instr-generate
--fcoverage-mapping`), the ASan runtime preloaded (`LD_PRELOAD=$(clang -print-file-name=libclang_rt.asan-x86_64.so)`, from the same
+-fcoverage-mapping -fno-wrapv`: nixpkgs' clang adds `-fwrapv` by its hardening, which makes signed overflow defined and leaves it unchecked by UBSan), the ASan runtime preloaded (`LD_PRELOAD=$(clang -print-file-name=libclang_rt.asan-x86_64.so)`, from the same
 clang).
 
 **Starting** (after `embody.fsx`): `#load "<embody>/embody.c.fsx";;` then `EmbodyC.setup "<work dir>";;` (where each row's report and
-coverage files go). `EmbodyC.protocol` (today `1`) is the version of what follows; a caller checks it before starting.
+coverage files go). `EmbodyC.protocol` (today `2`) is the version of what follows; a caller checks it before starting.
 
 **Evaluating one entry**: `embody.fsx`'s three submissions, the call being
 
@@ -322,6 +322,13 @@ EmbodyC.call<int64> "<id>" "<lib.so>" "int64_t (int64_t, int64_t)" "add" [| box 
   .NET's default would be the four-byte `BOOL`); `void` as the return. `'T` is the F# type of the return (`unit` for `void`), checked
   against the signature; the arguments are converted to the parameters' types
 - The call is an unmanaged cdecl `calli` built from the signature: no delegate types, no marshalling
+- **Outputs** (protocol 2): `EmbodyC.callOut<'T> "<id>" "<lib.so>" "<signature>" "<name>" [ <positions> ] [| <inputs> |]` names, by
+  position from 0, the parameters that are outputs: each a pointer to one of the types above (`int *`). The seam allocates a zeroed cell
+  for each, passes it, and reads it back after the call; the arguments given are the inputs only. The value is the return and the outputs
+  in order, as an F# tuple (`bool * int * int`), or the outputs alone when the function returns `void` (one output: its value alone).
+  This is the shape of a function LLVM's code extractor makes from a region of blocks (`opt -passes=extract-blocks`): the values the
+  region leaves become outputs, and a region with several exits returns which one it took (checked: `bool (int, int, int *, int *)`
+  giving `(false, 17, 6)`, a signed overflow inside the region reported as the row's error)
 - **Each row loads the library afresh** (`NativeLibrary.Load` … `Free`). UBSan reports a place once a process, and the mark is in the
   library's data: reloaded, a row hitting a place an earlier row hit is reported too (checked: the same shift in two rows, both
   reported). C's global variables start over each row, and **the library's constructors run each row**
@@ -333,7 +340,7 @@ EmbodyC.call<int64> "<id>" "<lib.so>" "int64_t (int64_t, int64_t)" "add" [| box 
   death callback, on standard error, where the REPL's reader sees it. `exitcode` is one number for every sanitizer of the runtime
   (`ASAN_OPTIONS` and `UBSAN_OPTIONS` both set it; the last one read wins): the kind is in the report
 
-**Out of scope:** pointers, arrays, structs, strings, callbacks (by value only); a call that does not return (C code cannot be stopped
+**Out of scope:** pointers other than outputs, arrays, structs, strings, callbacks; a call that does not return (C code cannot be stopped
 from .NET: the time limit is not met, and the REPL is ended by its caller as a hang); C++ names (an `extern "C"` function is called by its
 name); other platforms than Linux x86-64.
 
